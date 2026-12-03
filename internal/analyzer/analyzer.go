@@ -10,24 +10,26 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // TurnAnalysis describes KV prefix comparison between the previous turn and the current turn.
 type TurnAnalysis struct {
-	SessionID         string  `json:"session_id"`
-	Turn              int     `json:"turn"`
-	Model             string  `json:"model"`
-	Provider          string  `json:"provider"`
-	PrevTokensEst     int     `json:"prev_tokens_est"`
-	CurrTokensEst     int     `json:"curr_tokens_est"`
-	CachedTokensEst   int     `json:"cached_tokens_est"`
-	MissedTokensEst   int     `json:"missed_tokens_est"`
-	HitRatePct        float64 `json:"hit_rate_pct"`
-	BreakLine         int     `json:"break_line,omitempty"`
-	Cause             string  `json:"cause"`
-	ToolsCanonicalized bool   `json:"tools_canonicalized"`
-	ToolCount         int     `json:"tool_count"`
-	WastedUSDPer10k   float64 `json:"wasted_usd_per_10k_turns"`
+	AnalyzedAt         time.Time `json:"analyzed_at"`
+	SessionID          string    `json:"session_id"`
+	Turn               int       `json:"turn"`
+	Model              string    `json:"model"`
+	Provider           string    `json:"provider"`
+	PrevTokensEst      int       `json:"prev_tokens_est"`
+	CurrTokensEst      int       `json:"curr_tokens_est"`
+	CachedTokensEst    int       `json:"cached_tokens_est"`
+	MissedTokensEst    int       `json:"missed_tokens_est"`
+	HitRatePct         float64   `json:"hit_rate_pct"`
+	BreakLine          int       `json:"break_line,omitempty"`
+	Cause              string    `json:"cause"`
+	ToolsCanonicalized bool      `json:"tools_canonicalized"`
+	ToolCount          int       `json:"tool_count"`
+	WastedUSDPer10k    float64   `json:"wasted_usd_per_10k_turns"`
 }
 
 // UsageSnapshot captures provider-reported token usage from JSON or SSE payloads.
@@ -217,11 +219,13 @@ type SessionTracker struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionState
 	stats    AggregateStats
+	recent   []TurnAnalysis
 }
 
 func NewSessionTracker() *SessionTracker {
 	return &SessionTracker{
 		sessions: make(map[string]*sessionState),
+		recent:   make([]TurnAnalysis, 0, 64),
 	}
 }
 
@@ -286,6 +290,29 @@ func diagnoseCause(prev, curr, prefixTail, divPrev, divCurr string, prevTools, c
 	return "Mid-prefix edit or whitespace divergence invalidated downstream KV cache"
 }
 
+func (t *SessionTracker) appendRecentLocked(analysis TurnAnalysis) {
+	const maxRecent = 64
+	t.recent = append(t.recent, analysis)
+	if len(t.recent) > maxRecent {
+		copy(t.recent, t.recent[len(t.recent)-maxRecent:])
+		t.recent = t.recent[:maxRecent]
+	}
+}
+
+// RecentAnalyses returns the newest tracked turn analyses first.
+func (t *SessionTracker) RecentAnalyses(limit int) []TurnAnalysis {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if limit <= 0 || limit > len(t.recent) {
+		limit = len(t.recent)
+	}
+	out := make([]TurnAnalysis, 0, limit)
+	for i := len(t.recent) - 1; i >= 0 && len(out) < limit; i-- {
+		out = append(out, t.recent[i])
+	}
+	return out
+}
+
 // AnalyzeRequest compares an outgoing LLM JSON body against the session's previous turn.
 func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, toolsSorted bool) TurnAnalysis {
 	var root map[string]interface{}
@@ -322,7 +349,8 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	if st.turns == 1 {
 		st.lastPrefix = prefix
 		st.lastTools = currTools
-		return TurnAnalysis{
+		analysis := TurnAnalysis{
+			AnalyzedAt:         time.Now(),
 			SessionID:          sessID,
 			Turn:               1,
 			Model:              model,
@@ -333,6 +361,8 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 			ToolsCanonicalized: toolsSorted,
 			ToolCount:          toolCount,
 		}
+		t.appendRecentLocked(analysis)
+		return analysis
 	}
 
 	minLen := len(prev)
@@ -389,7 +419,8 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	st.lastPrefix = prefix
 	st.lastTools = currTools
 
-	return TurnAnalysis{
+	analysis := TurnAnalysis{
+		AnalyzedAt:         time.Now(),
 		SessionID:          sessID,
 		Turn:               st.turns,
 		Model:              model,
@@ -405,6 +436,8 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 		ToolCount:          toolCount,
 		WastedUSDPer10k:    wastedUSD,
 	}
+	t.appendRecentLocked(analysis)
+	return analysis
 }
 
 // ParseUsageFromBody extracts reported input/cached/output token counts from JSON or SSE response bodies.
