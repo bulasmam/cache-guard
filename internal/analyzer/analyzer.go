@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"sort"
@@ -82,12 +83,172 @@ func extractToolName(raw interface{}) string {
 	return ""
 }
 
+var prefixTimestampNormalizeRe = regexp.MustCompile(`\b(20\d{2}-\d{2}-\d{2})([T ])(\d{2}):\d{2}(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b`)
+
+var dynamicTimeContextRe = regexp.MustCompile(`(?i)(current[_ -]?(?:time|date)|timestamp|server[_ -]time|system[_ -]time|\bnow\b|\btoday\b)`)
+
+func normalizeTimestampLine(line string) (string, bool) {
+	changed := false
+	out := prefixTimestampNormalizeRe.ReplaceAllStringFunc(line, func(match string) string {
+		parts := prefixTimestampNormalizeRe.FindStringSubmatch(match)
+		if len(parts) < 6 {
+			return match
+		}
+		seconds := ""
+		if parts[4] != "" {
+			seconds = ":00"
+		}
+		replacement := parts[1] + parts[2] + parts[3] + ":00" + seconds + parts[5]
+		if replacement != match {
+			changed = true
+		}
+		return replacement
+	})
+	return out, changed
+}
+
+func isBareTimestampLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	trimmed = strings.TrimRight(trimmed, ".,;")
+	trimmed = strings.TrimSpace(trimmed)
+	trimmed = strings.Trim(trimmed, "<>[]()")
+	trimmed = strings.TrimSpace(trimmed)
+	return trimmed != "" && prefixTimestampNormalizeRe.FindString(trimmed) == trimmed
+}
+
+func normalizeTimestampText(text string) (string, bool) {
+	changed := false
+	lines := strings.SplitAfter(text, "\n")
+	contextOnNextLine := false
+	for i, line := range lines {
+		hasContext := dynamicTimeContextRe.MatchString(line)
+		carriedContext := contextOnNextLine
+		shouldNormalize := hasContext || carriedContext
+		if strings.TrimSpace(line) != "" && !hasContext {
+			contextOnNextLine = false
+		}
+		if !shouldNormalize {
+			continue
+		}
+		if carriedContext && !hasContext && !isBareTimestampLine(line) {
+			continue
+		}
+		out, didChange := normalizeTimestampLine(line)
+		if didChange {
+			lines[i] = out
+			changed = true
+			contextOnNextLine = false
+		} else if hasContext && !prefixTimestampNormalizeRe.MatchString(line) {
+			contextOnNextLine = true
+		}
+	}
+	if !changed {
+		return text, false
+	}
+	return strings.Join(lines, ""), true
+}
+
+func normalizeTimestampContent(value interface{}) (interface{}, bool) {
+	switch v := value.(type) {
+	case string:
+		return normalizeTimestampText(v)
+	case []interface{}:
+		changed := false
+		for _, item := range v {
+			obj, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if text, ok := obj["text"].(string); ok {
+				out, didChange := normalizeTimestampText(text)
+				if didChange {
+					obj["text"] = out
+					changed = true
+				}
+			}
+		}
+		return value, changed
+	default:
+		return value, false
+	}
+}
+
+func setNormalizedTimestampContent(root map[string]interface{}, key string) bool {
+	value, ok := root[key]
+	if !ok {
+		return false
+	}
+	out, changed := normalizeTimestampContent(value)
+	if changed {
+		root[key] = out
+	}
+	return changed
+}
+
+func decodeJSONBodyPreserveNumbers(rawBody []byte) (map[string]interface{}, bool) {
+	var root map[string]interface{}
+	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
+		return nil, false
+	}
+	var extra interface{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return root, true
+}
+
+// NormalizePrefixTimestamps rounds volatile date-time strings in stable system/developer
+// prompt prefixes to the hour. Unlike moving timestamps into the latest user turn, this
+// transformation is idempotent across requests even though the client never sees the
+// proxy-mutated copy of prior conversation history.
+func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
+	root, ok := decodeJSONBodyPreserveNumbers(rawBody)
+	if !ok {
+		return rawBody, false
+	}
+
+	changed := false
+	changed = setNormalizedTimestampContent(root, "system") || changed
+	changed = setNormalizedTimestampContent(root, "instructions") || changed
+
+	if messages, ok := root["messages"].([]interface{}); ok {
+		for _, rawMessage := range messages {
+			message, ok := rawMessage.(map[string]interface{})
+			if !ok {
+				break
+			}
+			role, _ := message["role"].(string)
+			if role != "system" && role != "developer" {
+				break
+			}
+			if content, ok := message["content"]; ok {
+				out, didChange := normalizeTimestampContent(content)
+				if didChange {
+					message["content"] = out
+					changed = true
+				}
+			}
+		}
+	}
+
+	if !changed {
+		return rawBody, false
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return rawBody, false
+	}
+	return out, true
+}
+
 // CanonicalizeTools deterministically sorts `tools[]` by tool name and normalizes
 // JSON key ordering (Go encoding/json sorts map keys lexicographically) so unstable
 // MCP/SDK tool ordering never invalidates LLM KV prompt caches.
 func CanonicalizeTools(rawBody []byte) ([]byte, bool, int) {
-	var root map[string]interface{}
-	if err := json.Unmarshal(rawBody, &root); err != nil {
+	root, ok := decodeJSONBodyPreserveNumbers(rawBody)
+	if !ok {
 		return rawBody, false, 0
 	}
 

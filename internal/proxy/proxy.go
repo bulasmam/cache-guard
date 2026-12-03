@@ -15,6 +15,7 @@ import (
 
 type Config struct {
 	FixTools      bool
+	FixTimestamps bool
 	UpstreamURL   string
 	OpenAIURL     string
 	AnthropicURL  string
@@ -74,6 +75,7 @@ func NewHandler(cfg Config) http.Handler {
 
 		var analysis analyzer.TurnAnalysis
 		var didAnalyze bool
+		timestampsNormalized := false
 
 		if r.Method == http.MethodPost && r.Body != nil {
 			rawBody, readErr := io.ReadAll(r.Body)
@@ -86,6 +88,13 @@ func NewHandler(cfg Config) http.Handler {
 					if changed {
 						outBody = sortedBody
 						toolsSorted = true
+					}
+				}
+				if cfg.FixTimestamps {
+					normalizedBody, changed := analyzer.NormalizePrefixTimestamps(outBody)
+					if changed {
+						outBody = normalizedBody
+						timestampsNormalized = true
 					}
 				}
 
@@ -120,6 +129,9 @@ func NewHandler(cfg Config) http.Handler {
 				resp.Header.Set("X-Cache-Guard-Hit-Est", fmt.Sprintf("%.1f", analysis.HitRatePct))
 				if analysis.ToolsCanonicalized {
 					resp.Header.Set("X-Cache-Guard-Tools-Sorted", "true")
+				}
+				if timestampsNormalized {
+					resp.Header.Set("X-Cache-Guard-Timestamps-Normalized", "true")
 				}
 			}
 
