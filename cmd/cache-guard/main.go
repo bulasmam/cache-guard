@@ -98,14 +98,10 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "[cache-guard] --tui requested but stderr is not a terminal; using per-turn logs")
 	}
 	handler := proxy.NewHandler(proxy.Config{
-		FixTools:    *fixTools,
-		UpstreamURL: *upstream,
-		LogWriter:   logWriter,
-		Tracker:     tracker,
 		FixTools:      *fixTools,
 		FixTimestamps: *fixTimestamps,
 		UpstreamURL:   *upstream,
-		LogWriter:     os.Stderr,
+		LogWriter:     logWriter,
 		Tracker:       tracker,
 	})
 
@@ -124,9 +120,8 @@ func runServe(args []string) int {
 			StartedAt: time.Now(),
 		})
 	} else {
-		fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, addr)
+		fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v, fix-timestamps=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, *fixTimestamps, addr)
 	}
-	fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v, fix-timestamps=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, *fixTimestamps, addr)
 
 	srv := &http.Server{Handler: handler}
 	sigCh := make(chan os.Signal, 1)
