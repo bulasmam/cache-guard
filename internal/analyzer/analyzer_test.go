@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -88,5 +89,42 @@ func TestAnthropicUsageAddsCacheReadsToDenominator(t *testing.T) {
 	tr.RecordUsage(u)
 	if got := tr.Stats().ReportedCacheableToks; got != 1000 {
 		t.Fatalf("expected cacheable denominator 1000, got %d", got)
+	}
+}
+
+func TestNormalizePrefixTimestampsRoundsOnlyStablePrefixes(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Rules\nCurrent time: 2026-12-03T15:44:22Z"},{"role":"user","content":"user time stays 2026-12-03T15:44:22Z"}]}`)
+	out, changed := NormalizePrefixTimestamps(body)
+	if !changed {
+		t.Fatalf("expected timestamp normalization")
+	}
+	var parsed struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(parsed.Messages[0].Content, "2026-12-03T15:00:00Z") {
+		t.Fatalf("expected rounded system timestamp, got %q", parsed.Messages[0].Content)
+	}
+	if !strings.Contains(parsed.Messages[1].Content, "2026-12-03T15:44:22Z") {
+		t.Fatalf("expected user timestamp to remain unchanged, got %q", parsed.Messages[1].Content)
+	}
+}
+
+func TestNormalizePrefixTimestampsHandlesAnthropicAndResponsesShapes(t *testing.T) {
+	anthropic := []byte(`{"model":"claude","system":[{"type":"text","text":"Now 2026-12-03 15:44:22"}],"messages":[{"role":"user","content":"hi"}]}`)
+	out, changed := NormalizePrefixTimestamps(anthropic)
+	if !changed || !bytes.Contains(out, []byte("2026-12-03 15:00:00")) {
+		t.Fatalf("expected Anthropic system text normalization, changed=%v out=%s", changed, out)
+	}
+
+	responses := []byte(`{"model":"gpt-4.1","instructions":"Now 2026-12-03T15:44:22+03:00","input":"hi"}`)
+	out, changed = NormalizePrefixTimestamps(responses)
+	if !changed || !bytes.Contains(out, []byte("2026-12-03T15:00:00+03:00")) {
+		t.Fatalf("expected Responses instructions normalization, changed=%v out=%s", changed, out)
 	}
 }

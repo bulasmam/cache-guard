@@ -32,6 +32,7 @@ Options:
   --port <port>        Listen port (default: 8787)
   --fix-tools          Deterministically sort tools[] before forwarding upstream
   --tui                Render live terminal dashboard instead of per-turn logs
+  --fix-timestamps     Round volatile timestamps in stable system/developer prefixes to the hour
   --upstream <url>     Override single upstream URL (default: auto-routes /v1/messages -> Anthropic, /api/v1 -> OpenRouter, /v1/* -> OpenAI)
   -h, --help           Show help
 
@@ -84,6 +85,7 @@ func runServe(args []string) int {
 	port := fs.Int("port", 8787, "listen port")
 	fixTools := fs.Bool("fix-tools", false, "deterministically sort tools[] to preserve KV cache")
 	tui := fs.Bool("tui", false, "render live terminal dashboard")
+	fixTimestamps := fs.Bool("fix-timestamps", false, "round volatile system prompt timestamps to the hour")
 	upstream := fs.String("upstream", "", "override single upstream URL")
 	_ = fs.Parse(args)
 
@@ -100,6 +102,11 @@ func runServe(args []string) int {
 		UpstreamURL: *upstream,
 		LogWriter:   logWriter,
 		Tracker:     tracker,
+		FixTools:      *fixTools,
+		FixTimestamps: *fixTimestamps,
+		UpstreamURL:   *upstream,
+		LogWriter:     os.Stderr,
+		Tracker:       tracker,
 	})
 
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
@@ -119,6 +126,7 @@ func runServe(args []string) int {
 	} else {
 		fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, addr)
 	}
+	fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v, fix-timestamps=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, *fixTimestamps, addr)
 
 	srv := &http.Server{Handler: handler}
 	sigCh := make(chan os.Signal, 1)

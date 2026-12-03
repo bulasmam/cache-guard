@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-9af8ac.svg)](LICENSE)
 [![Latency](https://img.shields.io/badge/SSE-FlushInterval%20-1%20Streaming-2c593b.svg)](#architecture)
 
-> **Stop guessing why your multi-turn agent bills exploded.** `cache-guard` sits on `localhost:8787`, catches live KV prompt-cache breaks between turns (timestamps, UUIDs, shuffled tool schemas), and optionally auto-sorts `tools[]` (`--fix-tools`) before requests reach OpenAI, Anthropic, or OpenRouter.
+> **Stop guessing why your multi-turn agent bills exploded.** `cache-guard` sits on `localhost:8787`, catches live KV prompt-cache breaks between turns (timestamps, UUIDs, shuffled tool schemas), and optionally auto-sorts `tools[]` (`--fix-tools`) or stabilizes volatile prefix timestamps (`--fix-timestamps`) before requests reach OpenAI, Anthropic, or OpenRouter.
 
 ```text
 [Claude Code / Cursor / Codex]  ──>  http://127.0.0.1:8787  ──>  OpenAI / Anthropic / OpenRouter
@@ -12,6 +12,7 @@
                                              ├─ Compares Turn N-1 vs Turn N canonical prefix
                                              ├─ Flags break line + cause (timestamp / UUID / tool drift)
                                              ├─ Optional --fix-tools sorts tools[] deterministically
+                                             ├─ Optional --fix-timestamps rounds prefix timestamps hourly
                                              └─ Exposes live metrics at GET /_cacheguard/stats
 ```
 
@@ -33,6 +34,9 @@ cache-guard serve --port 8787 --fix-tools
 
 # Optional live terminal dashboard (aggregate stats + recent cache breaks)
 cache-guard serve --port 8787 --fix-tools --tui
+
+# Optional: also stabilize volatile system-prompt timestamps (hourly granularity)
+cache-guard serve --port 8787 --fix-tools --fix-timestamps
 ```
 
 Then point any agent CLI or SDK to `http://127.0.0.1:8787`:
@@ -54,6 +58,7 @@ curl http://127.0.0.1:8787/_cacheguard/stats
 - **Unbuffered Token Streaming:** Configured with `FlushInterval: -1` so SSE responses stream token-by-token without buffering delay while sniffing `usage` frames asynchronously.
 - **Active Cache Repair (`--fix-tools`):** Deterministically sorts `tools[]` by function/tool name across OpenAI & Anthropic formats and canonicalizes JSON key ordering so dynamic MCP tool discovery never invalidates downstream KV prefixes.
 - **Live Terminal Dashboard (`--tui`):** Zero-dependency ANSI dashboard with aggregate cache telemetry, provider-reported hit ratio, estimated waste, and the most recent break causes; automatically falls back to per-turn logs when stderr is not a TTY.
+- **Timestamp Stabilization (`--fix-timestamps`):** Rounds volatile date-time strings in stable `system` / `developer` / `instructions` prefixes to the hour while leaving user/assistant history untouched. It deliberately does **not** move timestamps into user-turn metadata: clients do not replay proxy-mutated copies of earlier turns, so that approach would create a new cache break on the next turn.
 - **Multi-Provider Auto-Routing:** Automatically routes `/v1/messages` -> `api.anthropic.com`, `/api/v1/*` -> `openrouter.ai`, and `/v1/*` -> `api.openai.com` (or override with `--upstream`).
 
 ## Companion Browser Debugger

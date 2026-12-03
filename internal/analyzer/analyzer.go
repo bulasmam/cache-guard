@@ -82,6 +82,109 @@ func extractToolName(raw interface{}) string {
 	return ""
 }
 
+var prefixTimestampNormalizeRe = regexp.MustCompile(`\b(20\d{2}-\d{2}-\d{2})([T ])(\d{2}):\d{2}(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b`)
+
+func normalizeTimestampText(text string) (string, bool) {
+	changed := false
+	out := prefixTimestampNormalizeRe.ReplaceAllStringFunc(text, func(match string) string {
+		parts := prefixTimestampNormalizeRe.FindStringSubmatch(match)
+		if len(parts) < 6 {
+			return match
+		}
+		seconds := ""
+		if parts[4] != "" {
+			seconds = ":00"
+		}
+		replacement := parts[1] + parts[2] + parts[3] + ":00" + seconds + parts[5]
+		if replacement != match {
+			changed = true
+		}
+		return replacement
+	})
+	return out, changed
+}
+
+func normalizeTimestampContent(value interface{}) (interface{}, bool) {
+	switch v := value.(type) {
+	case string:
+		return normalizeTimestampText(v)
+	case []interface{}:
+		changed := false
+		for _, item := range v {
+			obj, ok := item.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if text, ok := obj["text"].(string); ok {
+				out, didChange := normalizeTimestampText(text)
+				if didChange {
+					obj["text"] = out
+					changed = true
+				}
+			}
+		}
+		return value, changed
+	default:
+		return value, false
+	}
+}
+
+func setNormalizedTimestampContent(root map[string]interface{}, key string) bool {
+	value, ok := root[key]
+	if !ok {
+		return false
+	}
+	out, changed := normalizeTimestampContent(value)
+	if changed {
+		root[key] = out
+	}
+	return changed
+}
+
+// NormalizePrefixTimestamps rounds volatile date-time strings in stable system/developer
+// prompt prefixes to the hour. Unlike moving timestamps into the latest user turn, this
+// transformation is idempotent across requests even though the client never sees the
+// proxy-mutated copy of prior conversation history.
+func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
+	var root map[string]interface{}
+	if err := json.Unmarshal(rawBody, &root); err != nil {
+		return rawBody, false
+	}
+
+	changed := false
+	changed = setNormalizedTimestampContent(root, "system") || changed
+	changed = setNormalizedTimestampContent(root, "instructions") || changed
+
+	if messages, ok := root["messages"].([]interface{}); ok {
+		for _, rawMessage := range messages {
+			message, ok := rawMessage.(map[string]interface{})
+			if !ok {
+				break
+			}
+			role, _ := message["role"].(string)
+			if role != "system" && role != "developer" {
+				break
+			}
+			if content, ok := message["content"]; ok {
+				out, didChange := normalizeTimestampContent(content)
+				if didChange {
+					message["content"] = out
+					changed = true
+				}
+			}
+		}
+	}
+
+	if !changed {
+		return rawBody, false
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return rawBody, false
+	}
+	return out, true
+}
+
 // CanonicalizeTools deterministically sorts `tools[]` by tool name and normalizes
 // JSON key ordering (Go encoding/json sorts map keys lexicographically) so unstable
 // MCP/SDK tool ordering never invalidates LLM KV prompt caches.
