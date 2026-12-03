@@ -109,8 +109,10 @@ func normalizeTimestampLine(line string) (string, bool) {
 
 func isBareTimestampLine(line string) bool {
 	trimmed := strings.TrimSpace(line)
-	trimmed = strings.Trim(trimmed, "<>[]()")
 	trimmed = strings.TrimRight(trimmed, ".,;")
+	trimmed = strings.TrimSpace(trimmed)
+	trimmed = strings.Trim(trimmed, "<>[]()")
+	trimmed = strings.TrimSpace(trimmed)
 	return trimmed != "" && prefixTimestampNormalizeRe.FindString(trimmed) == trimmed
 }
 

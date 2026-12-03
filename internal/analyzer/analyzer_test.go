@@ -155,7 +155,7 @@ func TestCanonicalizeToolsPreservesLargeIntegerIDs(t *testing.T) {
 }
 
 func TestNormalizePrefixTimestampsHandlesMultilineClockValue(t *testing.T) {
-	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time:\n2026-12-03T15:44:22Z"},{"role":"user","content":"hi"}]}`)
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time:\n[ 2026-12-03T15:44:22Z ],"},{"role":"user","content":"hi"}]}`)
 	out, changed := NormalizePrefixTimestamps(body)
 	if !changed || !bytes.Contains(out, []byte("2026-12-03T15:00:00Z")) {
 		t.Fatalf("expected multiline clock timestamp normalization, changed=%v out=%s", changed, out)
