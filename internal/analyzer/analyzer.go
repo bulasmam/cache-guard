@@ -34,21 +34,23 @@ type TurnAnalysis struct {
 
 // UsageSnapshot captures provider-reported token usage from JSON or SSE payloads.
 type UsageSnapshot struct {
-	InputTokens  int `json:"input_tokens"`
-	CachedTokens int `json:"cached_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens         int  `json:"input_tokens"`
+	CachedTokens        int  `json:"cached_tokens"`
+	OutputTokens        int  `json:"output_tokens"`
+	InputIncludesCached bool `json:"-"`
 }
 
 // AggregateStats summarizes session activity exposed on GET /_cacheguard/stats.
 type AggregateStats struct {
-	Requests           int     `json:"requests"`
-	CacheBreaks        int     `json:"cache_breaks"`
-	ToolsSortedCount   int     `json:"tools_sorted_count"`
-	EstCachedTokens    int     `json:"est_cached_tokens"`
-	EstMissedTokens    int     `json:"est_missed_tokens"`
-	ReportedInputToks  int     `json:"reported_input_tokens"`
-	ReportedCachedToks int     `json:"reported_cached_tokens"`
-	EstWastedUSD10k    float64 `json:"est_wasted_usd_per_10k_turns"`
+	Requests              int     `json:"requests"`
+	CacheBreaks           int     `json:"cache_breaks"`
+	ToolsSortedCount      int     `json:"tools_sorted_count"`
+	EstCachedTokens       int     `json:"est_cached_tokens"`
+	EstMissedTokens       int     `json:"est_missed_tokens"`
+	ReportedInputToks     int     `json:"reported_input_tokens"`
+	ReportedCachedToks    int     `json:"reported_cached_tokens"`
+	ReportedCacheableToks int     `json:"reported_cacheable_tokens"`
+	EstWastedUSD10k       float64 `json:"est_wasted_usd_per_10k_turns"`
 }
 
 var (
@@ -458,23 +460,36 @@ func ParseUsageFromBody(body []byte) (UsageSnapshot, bool) {
 			if msgU, ok := msg["usage"].(map[string]interface{}); ok {
 				u = msgU
 			}
+		} else if resp, ok := obj["response"].(map[string]interface{}); ok {
+			if respU, ok := resp["usage"].(map[string]interface{}); ok {
+				u = respU
+			}
 		}
 		if u == nil {
 			return
 		}
 		if v, ok := u["prompt_tokens"].(float64); ok {
 			best.InputTokens = int(v)
+			best.InputIncludesCached = true
 			found = true
 		}
 		if v, ok := u["input_tokens"].(float64); ok {
 			best.InputTokens = int(v)
+			best.InputIncludesCached = true
 			found = true
 		}
 		if v, ok := u["cache_read_input_tokens"].(float64); ok {
 			best.CachedTokens = int(v)
+			best.InputIncludesCached = false
 			found = true
 		}
 		if details, ok := u["prompt_tokens_details"].(map[string]interface{}); ok {
+			if v, ok := details["cached_tokens"].(float64); ok {
+				best.CachedTokens = int(v)
+				found = true
+			}
+		}
+		if details, ok := u["input_tokens_details"].(map[string]interface{}); ok {
 			if v, ok := details["cached_tokens"].(float64); ok {
 				best.CachedTokens = int(v)
 				found = true
@@ -507,6 +522,11 @@ func (t *SessionTracker) RecordUsage(u UsageSnapshot) {
 	defer t.mu.Unlock()
 	t.stats.ReportedInputToks += u.InputTokens
 	t.stats.ReportedCachedToks += u.CachedTokens
+	cacheable := u.InputTokens
+	if !u.InputIncludesCached {
+		cacheable += u.CachedTokens
+	}
+	t.stats.ReportedCacheableToks += cacheable
 }
 
 func (t *SessionTracker) Stats() AggregateStats {

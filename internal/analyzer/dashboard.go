@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -23,7 +24,20 @@ type DashboardOptions struct {
 }
 
 func dashboardClip(text string, width int) string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+	var clean strings.Builder
+	clean.Grow(len(text))
+	for _, r := range text {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			clean.WriteByte(' ')
+		case unicode.IsControl(r):
+			// Strip control bytes (including ESC) so client-controlled session IDs
+			// cannot inject terminal control sequences into the dashboard.
+		default:
+			clean.WriteRune(r)
+		}
+	}
+	text = clean.String()
 	runes := []rune(text)
 	if width <= 0 {
 		return ""
@@ -77,7 +91,7 @@ func dashboardUptime(start, now time.Time) string {
 func RenderDashboard(stats AggregateStats, recent []TurnAnalysis, opts DashboardOptions) string {
 	width := opts.Width
 	if width <= 0 {
-		width = 100
+		width = 80
 	}
 	if width < 80 {
 		width = 80
@@ -102,8 +116,12 @@ func RenderDashboard(stats AggregateStats, recent []TurnAnalysis, opts Dashboard
 	writeLine("")
 
 	providerHit := 0.0
-	if stats.ReportedInputToks > 0 {
-		providerHit = float64(stats.ReportedCachedToks) * 100 / float64(stats.ReportedInputToks)
+	providerInputTotal := stats.ReportedCacheableToks
+	if providerInputTotal == 0 {
+		providerInputTotal = stats.ReportedInputToks
+	}
+	if providerInputTotal > 0 {
+		providerHit = float64(stats.ReportedCachedToks) * 100 / float64(providerInputTotal)
 	}
 	writeLine(fmt.Sprintf(" requests=%d  cache_breaks=%d  tools_sorted=%d", stats.Requests, stats.CacheBreaks, stats.ToolsSortedCount))
 	writeLine(fmt.Sprintf(" est_cached_tokens=%d  est_missed_tokens=%d  est_waste_usd_per_10k=$%.2f", stats.EstCachedTokens, stats.EstMissedTokens, stats.EstWastedUSD10k))

@@ -69,3 +69,19 @@ func TestRenderDashboardIncludesStatsAndRecentBreak(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderDashboardStripsTerminalControls(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 45, 0, 0, time.UTC)
+	analysis := TurnAnalysis{
+		AnalyzedAt: now,
+		SessionID:  "evil\x1b[2J\x1b[H-session",
+		Turn:       2,
+	}
+	frame := RenderDashboard(AggregateStats{}, []TurnAnalysis{analysis}, DashboardOptions{Now: now})
+	if strings.Contains(frame, "evil\x1b[2J") || strings.Contains(frame, "\x1b[2J\x1b[H-session") {
+		t.Fatalf("dashboard replayed terminal controls from session id:\n%q", frame)
+	}
+	if !strings.Contains(frame, "evil[2J[H-s") {
+		t.Fatalf("expected sanitized session id in frame:\n%s", frame)
+	}
+}
