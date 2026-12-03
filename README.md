@@ -25,11 +25,11 @@ go run ./cmd/cache-guard demo
 
 ## One-Line Setup with Real Coding Agents
 
-Build or run directly with Go:
+Install directly with Go or grab a prebuilt static binary from [GitHub Releases](https://github.com/bulasmam/cache-guard/releases):
 
 ```bash
-go build -o cache-guard ./cmd/cache-guard
-./cache-guard serve --port 8787 --fix-tools
+go install github.com/bulasmam/cache-guard/cmd/cache-guard@latest
+cache-guard serve --port 8787 --fix-tools
 ```
 
 Then point any agent CLI or SDK to `http://127.0.0.1:8787`:
