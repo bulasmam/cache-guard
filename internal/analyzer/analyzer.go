@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"sort"
@@ -109,14 +110,23 @@ func normalizeTimestampLine(line string) (string, bool) {
 func normalizeTimestampText(text string) (string, bool) {
 	changed := false
 	lines := strings.SplitAfter(text, "\n")
+	contextOnNextLine := false
 	for i, line := range lines {
-		if !dynamicTimeContextRe.MatchString(line) {
+		hasContext := dynamicTimeContextRe.MatchString(line)
+		shouldNormalize := hasContext || contextOnNextLine
+		if strings.TrimSpace(line) != "" && !hasContext {
+			contextOnNextLine = false
+		}
+		if !shouldNormalize {
 			continue
 		}
 		out, didChange := normalizeTimestampLine(line)
 		if didChange {
 			lines[i] = out
 			changed = true
+			contextOnNextLine = false
+		} else if hasContext && !prefixTimestampNormalizeRe.MatchString(line) {
+			contextOnNextLine = true
 		}
 	}
 	if !changed {
@@ -162,15 +172,27 @@ func setNormalizedTimestampContent(root map[string]interface{}, key string) bool
 	return changed
 }
 
+func decodeJSONBodyPreserveNumbers(rawBody []byte) (map[string]interface{}, bool) {
+	var root map[string]interface{}
+	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
+		return nil, false
+	}
+	var extra interface{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	return root, true
+}
+
 // NormalizePrefixTimestamps rounds volatile date-time strings in stable system/developer
 // prompt prefixes to the hour. Unlike moving timestamps into the latest user turn, this
 // transformation is idempotent across requests even though the client never sees the
 // proxy-mutated copy of prior conversation history.
 func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
-	var root map[string]interface{}
-	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&root); err != nil {
+	root, ok := decodeJSONBodyPreserveNumbers(rawBody)
+	if !ok {
 		return rawBody, false
 	}
 
@@ -212,10 +234,8 @@ func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
 // JSON key ordering (Go encoding/json sorts map keys lexicographically) so unstable
 // MCP/SDK tool ordering never invalidates LLM KV prompt caches.
 func CanonicalizeTools(rawBody []byte) ([]byte, bool, int) {
-	var root map[string]interface{}
-	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&root); err != nil {
+	root, ok := decodeJSONBodyPreserveNumbers(rawBody)
+	if !ok {
 		return rawBody, false, 0
 	}
 

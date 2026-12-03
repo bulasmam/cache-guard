@@ -153,3 +153,25 @@ func TestCanonicalizeToolsPreservesLargeIntegerIDs(t *testing.T) {
 		t.Fatalf("expected large integer id to survive exactly, got %s", out)
 	}
 }
+
+func TestNormalizePrefixTimestampsHandlesMultilineClockValue(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time:\n2026-12-03T15:44:22Z"},{"role":"user","content":"hi"}]}`)
+	out, changed := NormalizePrefixTimestamps(body)
+	if !changed || !bytes.Contains(out, []byte("2026-12-03T15:00:00Z")) {
+		t.Fatalf("expected multiline clock timestamp normalization, changed=%v out=%s", changed, out)
+	}
+}
+
+func TestRewritersRejectTrailingJSONData(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time: 2026-12-03T15:44:22Z"}]} trailing`)
+	out, changed := NormalizePrefixTimestamps(body)
+	if changed || !bytes.Equal(out, body) {
+		t.Fatalf("expected trailing data body to pass through unchanged, changed=%v out=%s", changed, out)
+	}
+
+	toolBody := []byte(`{"model":"gpt-4.1","tools":[{"type":"function","function":{"name":"z"}},{"type":"function","function":{"name":"a"}}]} trailing`)
+	out, changed, _ = CanonicalizeTools(toolBody)
+	if changed || !bytes.Equal(out, toolBody) {
+		t.Fatalf("expected trailing data tool body to pass through unchanged, changed=%v out=%s", changed, out)
+	}
+}
