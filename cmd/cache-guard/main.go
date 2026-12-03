@@ -115,7 +115,6 @@ func runServe(args []string) int {
 			Address:   addr,
 			FixTools:  *fixTools,
 			StartedAt: time.Now(),
-			Width:     100,
 		})
 	} else {
 		fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, addr)
