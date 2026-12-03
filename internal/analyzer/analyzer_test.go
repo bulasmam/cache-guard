@@ -63,3 +63,30 @@ func TestParseUsageFromSSE(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", u)
 	}
 }
+
+func TestParseOpenAIResponsesNestedUsage(t *testing.T) {
+	sse := "data: {\"response\":{\"usage\":{\"input_tokens\":1200,\"input_tokens_details\":{\"cached_tokens\":960},\"output_tokens\":25}}}\n\ndata: [DONE]\n"
+	u, ok := ParseUsageFromBody([]byte(sse))
+	if !ok {
+		t.Fatalf("expected nested Responses usage match")
+	}
+	if u.InputTokens != 1200 || u.CachedTokens != 960 || u.OutputTokens != 25 || !u.InputIncludesCached {
+		t.Fatalf("unexpected Responses usage: %+v", u)
+	}
+}
+
+func TestAnthropicUsageAddsCacheReadsToDenominator(t *testing.T) {
+	body := []byte(`{"usage":{"input_tokens":100,"cache_read_input_tokens":900,"output_tokens":10}}`)
+	u, ok := ParseUsageFromBody(body)
+	if !ok {
+		t.Fatalf("expected Anthropic usage match")
+	}
+	if u.InputIncludesCached {
+		t.Fatalf("expected Anthropic input_tokens to exclude cache reads")
+	}
+	tr := NewSessionTracker()
+	tr.RecordUsage(u)
+	if got := tr.Stats().ReportedCacheableToks; got != 1000 {
+		t.Fatalf("expected cacheable denominator 1000, got %d", got)
+	}
+}
