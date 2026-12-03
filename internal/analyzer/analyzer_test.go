@@ -93,7 +93,7 @@ func TestAnthropicUsageAddsCacheReadsToDenominator(t *testing.T) {
 }
 
 func TestNormalizePrefixTimestampsRoundsOnlyStablePrefixes(t *testing.T) {
-	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Rules\nCurrent time: 2026-12-03T15:44:22Z"},{"role":"user","content":"user time stays 2026-12-03T15:44:22Z"}]}`)
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Rules\nFixed deadline: 2026-12-03T16:44:22Z\nCurrent time: 2026-12-03T15:44:22Z"},{"role":"user","content":"user time stays 2026-12-03T15:44:22Z"}]}`)
 	out, changed := NormalizePrefixTimestamps(body)
 	if !changed {
 		t.Fatalf("expected timestamp normalization")
@@ -106,6 +106,9 @@ func TestNormalizePrefixTimestampsRoundsOnlyStablePrefixes(t *testing.T) {
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(parsed.Messages[0].Content, "2026-12-03T16:44:22Z") {
+		t.Fatalf("expected fixed deadline to remain unchanged, got %q", parsed.Messages[0].Content)
 	}
 	if !strings.Contains(parsed.Messages[0].Content, "2026-12-03T15:00:00Z") {
 		t.Fatalf("expected rounded system timestamp, got %q", parsed.Messages[0].Content)
@@ -126,5 +129,27 @@ func TestNormalizePrefixTimestampsHandlesAnthropicAndResponsesShapes(t *testing.
 	out, changed = NormalizePrefixTimestamps(responses)
 	if !changed || !bytes.Contains(out, []byte("2026-12-03T15:00:00+03:00")) {
 		t.Fatalf("expected Responses instructions normalization, changed=%v out=%s", changed, out)
+	}
+}
+
+func TestNormalizePrefixTimestampsPreservesLargeIntegerIDs(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time: 2026-12-03T15:44:22Z"},{"role":"assistant","tool_call_id":9223372036854775807,"content":"done"},{"role":"user","content":"hi"}]}`)
+	out, changed := NormalizePrefixTimestamps(body)
+	if !changed {
+		t.Fatalf("expected timestamp normalization")
+	}
+	if !bytes.Contains(out, []byte("9223372036854775807")) {
+		t.Fatalf("expected large integer id to survive exactly, got %s", out)
+	}
+}
+
+func TestCanonicalizeToolsPreservesLargeIntegerIDs(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","id":9223372036854775807,"tools":[{"type":"function","function":{"name":"z_tool"}},{"type":"function","function":{"name":"a_tool"}}]}`)
+	out, changed, _ := CanonicalizeTools(body)
+	if !changed {
+		t.Fatalf("expected tools to be sorted")
+	}
+	if !bytes.Contains(out, []byte("9223372036854775807")) {
+		t.Fatalf("expected large integer id to survive exactly, got %s", out)
 	}
 }

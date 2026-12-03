@@ -84,9 +84,11 @@ func extractToolName(raw interface{}) string {
 
 var prefixTimestampNormalizeRe = regexp.MustCompile(`\b(20\d{2}-\d{2}-\d{2})([T ])(\d{2}):\d{2}(:\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?\b`)
 
-func normalizeTimestampText(text string) (string, bool) {
+var dynamicTimeContextRe = regexp.MustCompile(`(?i)(current[_ -]?(?:time|date)|timestamp|server[_ -]time|system[_ -]time|\bnow\b|\btoday\b)`)
+
+func normalizeTimestampLine(line string) (string, bool) {
 	changed := false
-	out := prefixTimestampNormalizeRe.ReplaceAllStringFunc(text, func(match string) string {
+	out := prefixTimestampNormalizeRe.ReplaceAllStringFunc(line, func(match string) string {
 		parts := prefixTimestampNormalizeRe.FindStringSubmatch(match)
 		if len(parts) < 6 {
 			return match
@@ -102,6 +104,25 @@ func normalizeTimestampText(text string) (string, bool) {
 		return replacement
 	})
 	return out, changed
+}
+
+func normalizeTimestampText(text string) (string, bool) {
+	changed := false
+	lines := strings.SplitAfter(text, "\n")
+	for i, line := range lines {
+		if !dynamicTimeContextRe.MatchString(line) {
+			continue
+		}
+		out, didChange := normalizeTimestampLine(line)
+		if didChange {
+			lines[i] = out
+			changed = true
+		}
+	}
+	if !changed {
+		return text, false
+	}
+	return strings.Join(lines, ""), true
 }
 
 func normalizeTimestampContent(value interface{}) (interface{}, bool) {
@@ -147,7 +168,9 @@ func setNormalizedTimestampContent(root map[string]interface{}, key string) bool
 // proxy-mutated copy of prior conversation history.
 func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
 	var root map[string]interface{}
-	if err := json.Unmarshal(rawBody, &root); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
 		return rawBody, false
 	}
 
@@ -190,7 +213,9 @@ func NormalizePrefixTimestamps(rawBody []byte) ([]byte, bool) {
 // MCP/SDK tool ordering never invalidates LLM KV prompt caches.
 func CanonicalizeTools(rawBody []byte) ([]byte, bool, int) {
 	var root map[string]interface{}
-	if err := json.Unmarshal(rawBody, &root); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(string(rawBody)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&root); err != nil {
 		return rawBody, false, 0
 	}
 
