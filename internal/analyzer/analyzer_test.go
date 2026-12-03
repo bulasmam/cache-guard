@@ -175,3 +175,11 @@ func TestRewritersRejectTrailingJSONData(t *testing.T) {
 		t.Fatalf("expected trailing data tool body to pass through unchanged, changed=%v out=%s", changed, out)
 	}
 }
+
+func TestNormalizePrefixTimestampsDoesNotTreatNextLineDeadlineAsClock(t *testing.T) {
+	body := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Current time:\nDeadline: 2026-12-03T16:44:22Z"},{"role":"user","content":"hi"}]}`)
+	out, changed := NormalizePrefixTimestamps(body)
+	if changed {
+		t.Fatalf("expected deadline after empty clock label to remain untouched, got %s", out)
+	}
+}

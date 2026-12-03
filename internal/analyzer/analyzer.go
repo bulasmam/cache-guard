@@ -107,17 +107,28 @@ func normalizeTimestampLine(line string) (string, bool) {
 	return out, changed
 }
 
+func isBareTimestampLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	trimmed = strings.Trim(trimmed, "<>[]()")
+	trimmed = strings.TrimRight(trimmed, ".,;")
+	return trimmed != "" && prefixTimestampNormalizeRe.FindString(trimmed) == trimmed
+}
+
 func normalizeTimestampText(text string) (string, bool) {
 	changed := false
 	lines := strings.SplitAfter(text, "\n")
 	contextOnNextLine := false
 	for i, line := range lines {
 		hasContext := dynamicTimeContextRe.MatchString(line)
-		shouldNormalize := hasContext || contextOnNextLine
+		carriedContext := contextOnNextLine
+		shouldNormalize := hasContext || carriedContext
 		if strings.TrimSpace(line) != "" && !hasContext {
 			contextOnNextLine = false
 		}
 		if !shouldNormalize {
+			continue
+		}
+		if carriedContext && !hasContext && !isBareTimestampLine(line) {
 			continue
 		}
 		out, didChange := normalizeTimestampLine(line)
