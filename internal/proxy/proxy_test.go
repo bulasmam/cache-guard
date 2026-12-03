@@ -75,3 +75,33 @@ func TestProxyForwardsSortsToolsAndExposesStats(t *testing.T) {
 		t.Fatalf("unexpected aggregate stats: %+v", stats)
 	}
 }
+
+func TestProxyNormalizesPrefixTimestampsBeforeForwarding(t *testing.T) {
+	var upstreamSeenBody []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamSeenBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"usage":{"prompt_tokens":10}}`)
+	}))
+	defer upstream.Close()
+
+	srv := httptest.NewServer(NewHandler(Config{
+		FixTimestamps: true,
+		UpstreamURL:   upstream.URL,
+		Tracker:       analyzer.NewSessionTracker(),
+	}))
+	defer srv.Close()
+
+	payload := []byte(`{"model":"gpt-4.1","messages":[{"role":"system","content":"Now 2026-12-03T15:44:22Z"},{"role":"user","content":"hi"}]}`)
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.Header.Get("X-Cache-Guard-Timestamps-Normalized") != "true" {
+		t.Fatalf("expected timestamp normalization header")
+	}
+	if !bytes.Contains(upstreamSeenBody, []byte("2026-12-03T15:00:00Z")) {
+		t.Fatalf("expected rounded timestamp upstream, got %s", upstreamSeenBody)
+	}
+}
