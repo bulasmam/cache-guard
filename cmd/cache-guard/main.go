@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/bulasmam/cache-guard/internal/analyzer"
 	"github.com/bulasmam/cache-guard/internal/proxy"
@@ -30,6 +31,7 @@ Usage:
 Options:
   --port <port>        Listen port (default: 8787)
   --fix-tools          Deterministically sort tools[] before forwarding upstream
+  --tui                Render live terminal dashboard instead of per-turn logs
   --upstream <url>     Override single upstream URL (default: auto-routes /v1/messages -> Anthropic, /api/v1 -> OpenRouter, /v1/* -> OpenAI)
   -h, --help           Show help
 
@@ -39,18 +41,64 @@ Quickstart:
 `)
 }
 
+func isTerminal(file *os.File) bool {
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func startDashboard(w io.Writer, tracker *analyzer.SessionTracker, opts analyzer.DashboardOptions) func() {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	ticker := time.NewTicker(500 * time.Millisecond)
+
+	render := func() {
+		opts.Now = time.Now()
+		frame := analyzer.RenderDashboard(tracker.Stats(), tracker.RecentAnalyses(8), opts)
+		_, _ = fmt.Fprintf(w, "\x1b[H%s", frame)
+	}
+
+	_, _ = fmt.Fprint(w, "\x1b[?25l\x1b[2J\x1b[H")
+	render()
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-ticker.C:
+				render()
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	return func() {
+		close(done)
+		ticker.Stop()
+		<-finished
+		_, _ = fmt.Fprint(w, "\x1b[?25h\x1b[0m\n")
+	}
+}
+
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	port := fs.Int("port", 8787, "listen port")
 	fixTools := fs.Bool("fix-tools", false, "deterministically sort tools[] to preserve KV cache")
+	tui := fs.Bool("tui", false, "render live terminal dashboard")
 	upstream := fs.String("upstream", "", "override single upstream URL")
 	_ = fs.Parse(args)
 
 	tracker := analyzer.NewSessionTracker()
+	tuiActive := *tui && isTerminal(os.Stderr)
+	var logWriter io.Writer = os.Stderr
+	if tuiActive {
+		logWriter = nil
+	} else if *tui {
+		fmt.Fprintln(os.Stderr, "[cache-guard] --tui requested but stderr is not a terminal; using per-turn logs")
+	}
 	handler := proxy.NewHandler(proxy.Config{
 		FixTools:    *fixTools,
 		UpstreamURL: *upstream,
-		LogWriter:   os.Stderr,
+		LogWriter:   logWriter,
 		Tracker:     tracker,
 	})
 
@@ -61,22 +109,36 @@ func runServe(args []string) int {
 		return 1
 	}
 
-	fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, addr)
+	stopDashboard := func() {}
+	if tuiActive {
+		stopDashboard = startDashboard(os.Stderr, tracker, analyzer.DashboardOptions{
+			Address:   addr,
+			FixTools:  *fixTools,
+			StartedAt: time.Now(),
+		})
+	} else {
+		fmt.Fprintf(os.Stderr, "\033[38;2;154;248;172m[cache-guard]\033[0m listening on http://%s (fix-tools=%v) · stats: http://%s/_cacheguard/stats\n", addr, *fixTools, addr)
+	}
 
 	srv := &http.Server{Handler: handler}
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	go func() {
 		<-sigCh
-		st := tracker.Stats()
-		raw, _ := json.Marshal(st)
-		fmt.Fprintf(os.Stderr, "\n[cache-guard summary] %s\n", string(raw))
 		_ = srv.Close()
 	}()
 
-	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintf(os.Stderr, "[cache-guard] server error: %v\n", err)
+	serveErr := srv.Serve(ln)
+	stopDashboard()
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		fmt.Fprintf(os.Stderr, "[cache-guard] server error: %v\n", serveErr)
 		return 1
+	}
+	if serveErr == http.ErrServerClosed {
+		st := tracker.Stats()
+		raw, _ := json.Marshal(st)
+		fmt.Fprintf(os.Stderr, "\n[cache-guard summary] %s\n", string(raw))
 	}
 	return 0
 }

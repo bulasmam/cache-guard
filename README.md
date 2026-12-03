@@ -30,6 +30,9 @@ Install directly with Go or grab a prebuilt static binary from [GitHub Releases]
 ```bash
 go install github.com/bulasmam/cache-guard/cmd/cache-guard@latest
 cache-guard serve --port 8787 --fix-tools
+
+# Optional live terminal dashboard (aggregate stats + recent cache breaks)
+cache-guard serve --port 8787 --fix-tools --tui
 ```
 
 Then point any agent CLI or SDK to `http://127.0.0.1:8787`:
@@ -50,6 +53,7 @@ curl http://127.0.0.1:8787/_cacheguard/stats
 - **Zero External Dependencies:** Pure Go standard library (`net/http`, `httputil`, `encoding/json`). Compiles into a single static binary.
 - **Unbuffered Token Streaming:** Configured with `FlushInterval: -1` so SSE responses stream token-by-token without buffering delay while sniffing `usage` frames asynchronously.
 - **Active Cache Repair (`--fix-tools`):** Deterministically sorts `tools[]` by function/tool name across OpenAI & Anthropic formats and canonicalizes JSON key ordering so dynamic MCP tool discovery never invalidates downstream KV prefixes.
+- **Live Terminal Dashboard (`--tui`):** Zero-dependency ANSI dashboard with aggregate cache telemetry, provider-reported hit ratio, estimated waste, and the most recent break causes; automatically falls back to per-turn logs when stderr is not a TTY.
 - **Multi-Provider Auto-Routing:** Automatically routes `/v1/messages` -> `api.anthropic.com`, `/api/v1/*` -> `openrouter.ai`, and `/v1/*` -> `api.openai.com` (or override with `--upstream`).
 
 ## Companion Browser Debugger
