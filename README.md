@@ -1,0 +1,61 @@
+# cache-guard — Zero-Dependency Go Reverse Proxy for LLM KV Prompt Caching
+
+[![Go Stdlib](https://img.shields.io/badge/Go-0%20External%20Deps-9af8ac.svg)](#why-cache-guard)
+[![License: MIT](https://img.shields.io/badge/License-MIT-9af8ac.svg)](LICENSE)
+[![Latency](https://img.shields.io/badge/SSE-FlushInterval%20-1%20Streaming-2c593b.svg)](#architecture)
+
+> **Stop guessing why your multi-turn agent bills exploded.** `cache-guard` sits on `localhost:8787`, catches live KV prompt-cache breaks between turns (timestamps, UUIDs, shuffled tool schemas), and optionally auto-sorts `tools[]` (`--fix-tools`) before requests reach OpenAI, Anthropic, or OpenRouter.
+
+```text
+[Claude Code / Cursor / Codex]  ──>  http://127.0.0.1:8787  ──>  OpenAI / Anthropic / OpenRouter
+                                             │
+                                             ├─ Compares Turn N-1 vs Turn N canonical prefix
+                                             ├─ Flags break line + cause (timestamp / UUID / tool drift)
+                                             ├─ Optional --fix-tools sorts tools[] deterministically
+                                             └─ Exposes live metrics at GET /_cacheguard/stats
+```
+
+## Instant 5-Second Demo
+
+```bash
+git clone https://github.com/bulasmam/cache-guard.git
+cd cache-guard
+go run ./cmd/cache-guard demo
+```
+
+## One-Line Setup with Real Coding Agents
+
+Build or run directly with Go:
+
+```bash
+go build -o cache-guard ./cmd/cache-guard
+./cache-guard serve --port 8787 --fix-tools
+```
+
+Then point any agent CLI or SDK to `http://127.0.0.1:8787`:
+
+```bash
+# Claude Code / Anthropic SDK
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 claude
+
+# OpenAI / Codex CLI
+OPENAI_BASE_URL=http://127.0.0.1:8787/v1 codex
+
+# Live JSON telemetry endpoint
+curl http://127.0.0.1:8787/_cacheguard/stats
+```
+
+## Features
+
+- **Zero External Dependencies:** Pure Go standard library (`net/http`, `httputil`, `encoding/json`). Compiles into a single static binary.
+- **Unbuffered Token Streaming:** Configured with `FlushInterval: -1` so SSE responses stream token-by-token without buffering delay while sniffing `usage` frames asynchronously.
+- **Active Cache Repair (`--fix-tools`):** Deterministically sorts `tools[]` by function/tool name across OpenAI & Anthropic formats and canonicalizes JSON key ordering so dynamic MCP tool discovery never invalidates downstream KV prefixes.
+- **Multi-Provider Auto-Routing:** Automatically routes `/v1/messages` -> `api.anthropic.com`, `/api/v1/*` -> `openrouter.ai`, and `/v1/*` -> `api.openai.com` (or override with `--upstream`).
+
+## Companion Browser Debugger
+
+Want to inspect two captured Turn 1 / Turn 2 payloads side-by-side by exact `o200k_base` / `cl100k_base` BPE token IDs without installing anything? Try [devpose.net/cache-diff](https://devpose.net/cache-diff) (part of [bulasmam/devpose](https://github.com/bulasmam/devpose)).
+
+## License
+
+[MIT](LICENSE)

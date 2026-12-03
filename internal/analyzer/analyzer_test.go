@@ -1,0 +1,65 @@
+package analyzer
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestCanonicalizeToolsDeterministicOrder(t *testing.T) {
+	shuffled := []byte(`{"model":"gpt-4.1","tools":[{"type":"function","function":{"name":"zeta_tool"}},{"type":"function","function":{"name":"alpha_tool"}}]}`)
+	out, changed, count := CanonicalizeTools(shuffled)
+	if !changed {
+		t.Fatalf("expected shuffled tools to be sorted")
+	}
+	if count != 2 {
+		t.Fatalf("expected count=2, got %d", count)
+	}
+
+	var parsed struct {
+		Tools []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Tools[0].Function.Name != "alpha_tool" || parsed.Tools[1].Function.Name != "zeta_tool" {
+		t.Fatalf("unexpected tool order: %+v", parsed.Tools)
+	}
+}
+
+func TestSessionTrackerDetectsCleanAppendAndBreaks(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"claude-sonnet-4.6","system":"Static rules.\nTimestamp: 2026-12-03T15:00:00Z","messages":[{"role":"user","content":"hi"}]}`)
+	turn2 := []byte(`{"model":"claude-sonnet-4.6","system":"Static rules.\nTimestamp: 2026-12-03T15:00:00Z","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}`)
+	turn3 := []byte(`{"model":"claude-sonnet-4.6","system":"Static rules.\nTimestamp: 2026-12-03T15:00:45Z","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}`)
+
+	a1 := tr.AnalyzeRequest("s1", turn1, false)
+	if a1.Turn != 1 {
+		t.Fatalf("expected turn 1, got %d", a1.Turn)
+	}
+
+	a2 := tr.AnalyzeRequest("s1", turn2, false)
+	if a2.BreakLine != 0 || a2.HitRatePct != 100.0 {
+		t.Fatalf("expected clean 100%% append on turn 2, got breakLine=%d hitRate=%.1f cause=%s", a2.BreakLine, a2.HitRatePct, a2.Cause)
+	}
+
+	a3 := tr.AnalyzeRequest("s1", turn3, false)
+	if a3.BreakLine == 0 || !strings.Contains(a3.Cause, "timestamp") {
+		t.Fatalf("expected timestamp break on turn 3, got breakLine=%d cause=%s", a3.BreakLine, a3.Cause)
+	}
+}
+
+func TestParseUsageFromSSE(t *testing.T) {
+	sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":25,\"prompt_tokens_details\":{\"cached_tokens\":960}}}\n\ndata: [DONE]\n"
+	u, ok := ParseUsageFromBody([]byte(sse))
+	if !ok {
+		t.Fatalf("expected SSE usage match")
+	}
+	if u.InputTokens != 1200 || u.CachedTokens != 960 || u.OutputTokens != 25 {
+		t.Fatalf("unexpected usage: %+v", u)
+	}
+}
