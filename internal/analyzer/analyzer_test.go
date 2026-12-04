@@ -284,3 +284,18 @@ func TestResponsesStringParagraphAppendDoesNotCreateFramingTokenBreak(t *testing
 		t.Fatalf("expected clean exact append, got first=%+v second=%+v", first, second)
 	}
 }
+
+func TestTokenizerEncodingChangeIsFullCacheBreak(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o","system":"same rules","messages":[{"role":"user","content":"hi"}]}`)
+	turn2 := []byte(`{"model":"gpt-4","system":"same rules","messages":[{"role":"user","content":"hi"}]}`)
+
+	first := tr.AnalyzeRequest("encoding-change", turn1, false)
+	second := tr.AnalyzeRequest("encoding-change", turn2, false)
+	if first.TokenCountMethod != "o200k_base" || second.TokenCountMethod != "cl100k_base" {
+		t.Fatalf("unexpected methods: %+v %+v", first, second)
+	}
+	if second.HitRatePct != 0 || second.CachedTokensEst != 0 || second.MissedTokensEst != first.CurrTokensEst || !strings.Contains(second.Cause, "encoding changed") {
+		t.Fatalf("expected full cache break on encoding change, got %+v", second)
+	}
+}
