@@ -652,11 +652,12 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 
 	lcp := 0
 	cachedTok := 0
+	tokenSpaceComparable := st.lastExact == currTokens.exact && (!st.lastExact || st.lastMethod == currTokens.method)
 	if st.lastExact && currTokens.exact && st.lastMethod == currTokens.method {
 		tokenLCP := commonTokenPrefixCount(st.lastPieces, currTokens.pieces)
 		cachedTok = tokenLCP
 		lcp = byteOffsetAfterTokens(st.lastPieces, tokenLCP)
-	} else {
+	} else if tokenSpaceComparable {
 		minLen := len(prev)
 		if len(prefix) < minLen {
 			minLen = len(prefix)
@@ -699,6 +700,9 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	tokenBoundaryBreak := st.lastExact && currTokens.exact && st.lastMethod == currTokens.method &&
 		len(prefix) >= len(prev) && strings.HasPrefix(prefix, prev) && cachedTok < prevTok
 	cause := diagnoseCause(prev, prefix, prev[tailStart:lcp], prev[lcp:prevEnd], prefix[lcp:currEnd], st.lastTools, currTools, tokenBoundaryBreak)
+	if !tokenSpaceComparable {
+		cause = "Tokenizer encoding changed between turns (cache prefix not comparable)"
+	}
 
 	// Assume ~$2.70 / 1M missed tokens penalty across 10k turns (Sonnet 4.6: $3.00 vs $0.30 cache read)
 	wastedUSD := math.Round((float64(missedTok)*10000.0/1_000_000.0)*2.70*100) / 100
