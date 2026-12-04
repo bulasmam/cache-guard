@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCanonicalizeToolsDeterministicOrder(t *testing.T) {
@@ -297,5 +298,37 @@ func TestTokenizerEncodingChangeIsFullCacheBreak(t *testing.T) {
 	}
 	if second.HitRatePct != 0 || second.CachedTokensEst != 0 || second.MissedTokensEst != first.CurrTokensEst || !strings.Contains(second.Cause, "encoding changed") {
 		t.Fatalf("expected full cache break on encoding change, got %+v", second)
+	}
+}
+
+func TestCanonicalPrefixHashesInlineImagePayloads(t *testing.T) {
+	payload := strings.Repeat("A", 100000)
+	body := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}},{"type":"text","text":"what is this?"}]}]}`)
+	var root map[string]interface{}
+	if err := json.Unmarshal(body, &root); err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, _, _ := buildCanonicalPrefix(root)
+	if strings.Contains(prefix, payload) {
+		t.Fatalf("expected inline image payload to be hashed")
+	}
+	if !strings.Contains(prefix, "data:image/png;base64,sha256:") {
+		t.Fatalf("expected canonical data URL hash, got %q", prefix)
+	}
+	if len(prefix) > 2000 {
+		t.Fatalf("expected compact canonical prefix, got %d bytes", len(prefix))
+	}
+}
+
+func TestExactTokenizationLargeHomogeneousInputStaysFast(t *testing.T) {
+	input := strings.Repeat("A", 100000)
+	start := time.Now()
+	tok := tokenizePrefix(input, "gpt-4o")
+	elapsed := time.Since(start)
+	if !tok.exact || tok.count == 0 {
+		t.Fatalf("expected exact tokenization, got %+v", tok)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("tokenizing large homogeneous input took %s", elapsed)
 	}
 }
