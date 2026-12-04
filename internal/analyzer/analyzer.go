@@ -380,7 +380,57 @@ func CanonicalizeTools(rawBody []byte) ([]byte, bool, int) {
 	return out, true, len(rawTools)
 }
 
+func hashCanonicalPayload(payload string) string {
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+func canonicalDataURL(raw string) string {
+	if len(raw) < 256 || !strings.HasPrefix(raw, "data:") {
+		return raw
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma < 0 {
+		return raw
+	}
+	metadata := raw[:comma]
+	if !strings.Contains(strings.ToLower(metadata), ";base64") {
+		return raw
+	}
+	return metadata + ",sha256:" + hashCanonicalPayload(raw[comma+1:])
+}
+
+// canonicalizeInlineBinaryData replaces large inline media payloads with stable
+// hashes before token analysis. Multimodal binary content is not provider-text
+// BPE, and flat image data can otherwise make the tokenizer quadratic.
+func canonicalizeInlineBinaryData(value interface{}) {
+	switch node := value.(type) {
+	case map[string]interface{}:
+		if rawURL, ok := node["url"].(string); ok {
+			node["url"] = canonicalDataURL(rawURL)
+		}
+		if rawImageURL, ok := node["image_url"].(string); ok {
+			node["image_url"] = canonicalDataURL(rawImageURL)
+		}
+		if source, ok := node["source"].(map[string]interface{}); ok {
+			if sourceType, _ := source["type"].(string); sourceType == "base64" {
+				if data, ok := source["data"].(string); ok && len(data) >= 256 {
+					source["data"] = "sha256:" + hashCanonicalPayload(data)
+				}
+			}
+		}
+		for _, child := range node {
+			canonicalizeInlineBinaryData(child)
+		}
+	case []interface{}:
+		for _, child := range node {
+			canonicalizeInlineBinaryData(child)
+		}
+	}
+}
+
 func buildCanonicalPrefix(root map[string]interface{}) (prefix string, model string, provider string, toolCount int) {
+	canonicalizeInlineBinaryData(root)
 	if m, ok := root["model"].(string); ok {
 		model = m
 	}
