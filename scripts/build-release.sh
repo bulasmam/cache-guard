@@ -60,7 +60,14 @@ build_archive windows arm64
 
 (
   cd "$dist_dir"
-  sha256sum cache-guard-* > SHA256SUMS
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum cache-guard-* > SHA256SUMS
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 cache-guard-* > SHA256SUMS
+  else
+    echo "error: sha256sum or shasum is required to write SHA256SUMS" >&2
+    exit 1
+  fi
 )
 
 echo "built release artifacts in $dist_dir"
