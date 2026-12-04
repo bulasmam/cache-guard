@@ -272,3 +272,15 @@ func TestOpenAITimestampBreakUsesTokenLevelLCP(t *testing.T) {
 		t.Fatalf("expected timestamp break diagnosis, got %+v", analysis)
 	}
 }
+
+func TestResponsesStringParagraphAppendDoesNotCreateFramingTokenBreak(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o","input":"first paragraph"}`)
+	turn2 := []byte(`{"model":"gpt-4o","input":"first paragraph\n\nsecond paragraph"}`)
+
+	first := tr.AnalyzeRequest("responses-append", turn1, false)
+	second := tr.AnalyzeRequest("responses-append", turn2, false)
+	if second.HitRatePct != 100.0 || second.CachedTokensEst != first.CurrTokensEst || second.BreakLine != 0 {
+		t.Fatalf("expected clean exact append, got first=%+v second=%+v", first, second)
+	}
+}
