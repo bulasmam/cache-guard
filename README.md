@@ -1,6 +1,6 @@
-# cache-guard — Zero-Dependency Go Reverse Proxy for LLM KV Prompt Caching
+# cache-guard — Static Go Reverse Proxy for LLM KV Prompt Caching
 
-[![Go Stdlib](https://img.shields.io/badge/Go-0%20External%20Deps-9af8ac.svg)](#why-cache-guard)
+[![Go Static Binary](https://img.shields.io/badge/Go-static%20binary-9af8ac.svg)](#why-cache-guard)
 [![License: MIT](https://img.shields.io/badge/License-MIT-9af8ac.svg)](LICENSE)
 [![Latency](https://img.shields.io/badge/SSE-FlushInterval%20-1%20Streaming-2c593b.svg)](#architecture)
 
@@ -9,7 +9,7 @@
 ```text
 [Claude Code / Cursor / Codex]  ──>  http://127.0.0.1:8787  ──>  OpenAI / Anthropic / OpenRouter
                                              │
-                                             ├─ Compares Turn N-1 vs Turn N canonical prefix
+                                             ├─ Compares Turn N-1 vs Turn N at exact BPE token granularity
                                              ├─ Flags break line + cause (timestamp / UUID / tool drift)
                                              ├─ Optional --fix-tools sorts tools[] deterministically
                                              ├─ Optional --fix-timestamps rounds prefix timestamps hourly
@@ -72,7 +72,8 @@ curl http://127.0.0.1:8787/_cacheguard/stats
 
 ## Features
 
-- **Zero External Dependencies:** Pure Go standard library (`net/http`, `httputil`, `encoding/json`). Compiles into a single static binary.
+- **Exact BPE Token Diffing:** Uses embedded `o200k_base` / `cl100k_base` tokenizers for OpenAI-family models and compares turns by token prefix rather than characters, catching mutations that invalidate a partially reused token. Anthropic/unknown models keep the length-based heuristic because Anthropic does not publish an exact public tokenizer; `token_count_method` in telemetry says which path was used.
+- **Zero Runtime Dependencies:** Ships as one static binary with tokenizer vocabularies embedded; no model files, tokenizer downloads, or external services are needed at runtime.
 - **Unbuffered Token Streaming:** Configured with `FlushInterval: -1` so SSE responses stream token-by-token without buffering delay while sniffing `usage` frames asynchronously.
 - **Active Cache Repair (`--fix-tools`):** Deterministically sorts `tools[]` by function/tool name across OpenAI & Anthropic formats and canonicalizes JSON key ordering so dynamic MCP tool discovery never invalidates downstream KV prefixes.
 - **Live Terminal Dashboard (`--tui`):** Zero-dependency ANSI dashboard with aggregate cache telemetry, provider-reported hit ratio, estimated waste, and the most recent break causes; automatically falls back to per-turn logs when stderr is not a TTY.
