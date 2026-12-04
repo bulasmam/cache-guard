@@ -210,7 +210,7 @@ func runDemo() int {
 
 	// Turn 1: Cold write
 	postTurn(pNoFix.URL, "demo-detect-only", map[string]interface{}{
-		"model": "claude-sonnet-4.6",
+		"model": "gpt-4o-mini",
 		"tools": toolsOrdered,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysStatic},
@@ -220,7 +220,7 @@ func runDemo() int {
 
 	// Turn 2: Clean append -> HIT
 	postTurn(pNoFix.URL, "demo-detect-only", map[string]interface{}{
-		"model": "claude-sonnet-4.6",
+		"model": "gpt-4o-mini",
 		"tools": toolsOrdered,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysStatic},
@@ -232,7 +232,7 @@ func runDemo() int {
 
 	// Turn 3: Shuffled tool registration without --fix-tools -> CACHE BREAK
 	postTurn(pNoFix.URL, "demo-detect-only", map[string]interface{}{
-		"model": "claude-sonnet-4.6",
+		"model": "gpt-4o-mini",
 		"tools": toolsShuffled,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysStatic},
@@ -252,7 +252,7 @@ func runDemo() int {
 	defer pWithFix.Close()
 
 	postTurn(pWithFix.URL, "demo-auto-fix", map[string]interface{}{
-		"model": "claude-sonnet-4.6",
+		"model": "gpt-4o-mini",
 		"tools": toolsOrdered,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysStatic},
@@ -261,7 +261,7 @@ func runDemo() int {
 	})
 
 	postTurn(pWithFix.URL, "demo-auto-fix", map[string]interface{}{
-		"model": "claude-sonnet-4.6",
+		"model": "gpt-4o-mini",
 		"tools": toolsShuffled,
 		"messages": []map[string]string{
 			{"role": "system", "content": sysStatic},
