@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -18,7 +19,17 @@ import (
 	"github.com/bulasmam/cache-guard/internal/proxy"
 )
 
-const version = "0.1.0"
+var version = "dev"
+
+func versionString() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
 
 func printHelp() {
 	fmt.Print(`cache-guard — Zero-dependency Go HTTP reverse proxy for LLM KV prompt-cache diagnostics & auto-fixing
@@ -274,7 +285,7 @@ func main() {
 	case "-h", "--help", "help":
 		printHelp()
 	case "version":
-		fmt.Printf("cache-guard v%s\n", version)
+		fmt.Printf("cache-guard %s\n", versionString())
 	case "demo":
 		os.Exit(runDemo())
 	case "serve":
