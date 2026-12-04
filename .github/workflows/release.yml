@@ -32,8 +32,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          is_prerelease=false
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+            is_prerelease=true
+          fi
+
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/cache-guard-* dist/SHA256SUMS --clobber
+            if [[ "$is_prerelease" == true ]]; then
+              gh release edit "$GITHUB_REF_NAME" --prerelease >/dev/null
+            fi
+          elif [[ "$is_prerelease" == true ]]; then
+            gh release create "$GITHUB_REF_NAME" \
+              dist/cache-guard-* dist/SHA256SUMS \
+              --title "cache-guard $GITHUB_REF_NAME" \
+              --generate-notes \
+              --prerelease
           else
             gh release create "$GITHUB_REF_NAME" \
               dist/cache-guard-* dist/SHA256SUMS \
