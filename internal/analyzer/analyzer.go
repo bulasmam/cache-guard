@@ -393,49 +393,62 @@ func buildCanonicalPrefix(root map[string]interface{}) (prefix string, model str
 	}
 
 	var b strings.Builder
+	writeRecordSeparator := func() {
+		if b.Len() > 0 {
+			b.WriteString("\x00\n")
+		}
+	}
+	writeSection := func(label string, value interface{}) {
+		raw, _ := json.Marshal(value)
+		writeRecordSeparator()
+		b.WriteString(label)
+		b.WriteString(":\n")
+		b.Write(raw)
+	}
 
-	// System / Instructions always sit at token 0
+	// System / Instructions always sit at token 0. Separators are written before
+	// records rather than after them, with NUL as a BPE barrier before the newline,
+	// so appending a later record never retokenizes synthetic framing from the
+	// previous turn. JSON-marshaled content escapes NUL, so raw NUL cannot appear
+	// inside a record itself.
 	if sys, ok := root["system"]; ok {
-		sb, _ := json.Marshal(sys)
-		b.WriteString("SYSTEM:\n")
-		b.Write(sb)
-		b.WriteByte('\n')
+		writeSection("SYSTEM", sys)
 	}
 	if inst, ok := root["instructions"]; ok {
-		ib, _ := json.Marshal(inst)
-		b.WriteString("INSTRUCTIONS:\n")
-		b.Write(ib)
-		b.WriteByte('\n')
+		writeSection("INSTRUCTIONS", inst)
 	}
 
 	// Tools come next in provider prompt compilation
 	if tools, ok := root["tools"].([]interface{}); ok {
 		toolCount = len(tools)
-		tb, _ := json.Marshal(tools)
-		b.WriteString("TOOLS:\n")
-		b.Write(tb)
-		b.WriteByte('\n')
+		writeSection("TOOLS", tools)
 	}
 
 	// Messages or Responses input array
 	if msgs, ok := root["messages"].([]interface{}); ok {
+		writeRecordSeparator()
 		b.WriteString("MESSAGES:\n")
-		for _, m := range msgs {
+		for i, m := range msgs {
+			if i > 0 {
+				b.WriteString("\x00\n")
+			}
 			mb, _ := json.Marshal(m)
 			b.Write(mb)
-			b.WriteByte('\n')
 		}
 	} else if inp, ok := root["input"].([]interface{}); ok {
+		writeRecordSeparator()
 		b.WriteString("INPUT:\n")
-		for _, item := range inp {
+		for i, item := range inp {
+			if i > 0 {
+				b.WriteString("\x00\n")
+			}
 			ib, _ := json.Marshal(item)
 			b.Write(ib)
-			b.WriteByte('\n')
 		}
 	} else if inpStr, ok := root["input"].(string); ok {
+		writeRecordSeparator()
 		b.WriteString("INPUT:\n")
 		b.WriteString(inpStr)
-		b.WriteByte('\n')
 	}
 
 	return b.String(), model, provider, toolCount
@@ -666,7 +679,7 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	}
 
 	breakLine := 0
-	if lcp < len(prev) {
+	if cachedTok < prevTok {
 		breakLine = strings.Count(cachedPrefix, "\n") + 1
 	}
 
