@@ -26,10 +26,28 @@ go run ./cmd/cache-guard demo
 
 ## One-Line Setup with Real Coding Agents
 
-Install directly with Go or grab a prebuilt static binary from [GitHub Releases](https://github.com/bulasmam/cache-guard/releases):
+Install directly with Go:
 
 ```bash
 go install github.com/bulasmam/cache-guard/cmd/cache-guard@latest
+```
+
+Or download a prebuilt static binary for Linux, macOS, or Windows from [GitHub Releases](https://github.com/bulasmam/cache-guard/releases). Linux/macOS example:
+
+```bash
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m)
+[ "$arch" = x86_64 ] && arch=amd64
+[ "$arch" = aarch64 ] && arch=arm64
+curl -fsSL "https://github.com/bulasmam/cache-guard/releases/latest/download/cache-guard-${os}-${arch}.tar.gz" | tar -xz
+mkdir -p "$HOME/.local/bin"
+install -m 0755 "cache-guard-${os}-${arch}/cache-guard" "$HOME/.local/bin/cache-guard"
+cache-guard version
+```
+
+Then run the proxy:
+
+```bash
 cache-guard serve --port 8787 --fix-tools
 
 # Optional live terminal dashboard (aggregate stats + recent cache breaks)
@@ -64,6 +82,17 @@ curl http://127.0.0.1:8787/_cacheguard/stats
 ## Companion Browser Debugger
 
 Want to inspect two captured Turn 1 / Turn 2 payloads side-by-side by exact `o200k_base` / `cl100k_base` BPE token IDs without installing anything? Try [devpose.net/cache-diff](https://devpose.net/cache-diff) (part of [bulasmam/devpose](https://github.com/bulasmam/devpose)).
+
+## Cutting a Release
+
+Maintainers can publish cross-platform binaries by pushing a semver tag from `main`:
+
+```bash
+git tag v0.2.0 origin/main
+git push origin v0.2.0
+```
+
+The [Release workflow](.github/workflows/release.yml) verifies the repo, builds static Linux/macOS/Windows binaries for `amd64` and `arm64`, generates `SHA256SUMS`, and creates or updates the GitHub Release for that tag.
 
 ## License
 
