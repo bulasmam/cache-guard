@@ -7,8 +7,9 @@ if [[ $# -ne 1 ]]; then
 fi
 
 tag="$1"
-if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._-]+)?$ ]]; then
-  echo "error: tag must look like v1.2.3 (optional prerelease/build suffix)" >&2
+semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+if [[ ! "$tag" =~ $semver_re ]]; then
+  echo "error: tag must be a semantic version like v1.2.3, v1.2.3-rc.1, or v1.2.3-rc.1+build.5" >&2
   exit 2
 fi
 
