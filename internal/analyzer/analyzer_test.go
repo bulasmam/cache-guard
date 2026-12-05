@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCanonicalizeToolsDeterministicOrder(t *testing.T) {
@@ -181,5 +182,153 @@ func TestNormalizePrefixTimestampsDoesNotTreatNextLineDeadlineAsClock(t *testing
 	out, changed := NormalizePrefixTimestamps(body)
 	if changed {
 		t.Fatalf("expected deadline after empty clock label to remain untouched, got %s", out)
+	}
+}
+
+func TestTokenizePrefixUsesExactOpenAIEncodings(t *testing.T) {
+	exact := tokenizePrefix("hello world", "openai/gpt-4o-mini")
+	if !exact.exact || exact.method != "o200k_base" || exact.count != 2 {
+		t.Fatalf("expected exact o200k count=2, got %+v", exact)
+	}
+
+	legacy := tokenizePrefix("hello world", "gpt-4")
+	if !legacy.exact || legacy.method != "cl100k_base" || legacy.count != 2 {
+		t.Fatalf("expected exact cl100k count=2, got %+v", legacy)
+	}
+
+	fallback := tokenizePrefix("hello world", "claude-sonnet-4.6")
+	if fallback.exact || fallback.method != "estimate" || fallback.count != EstimateTokens("hello world") {
+		t.Fatalf("expected heuristic Anthropic fallback, got %+v", fallback)
+	}
+}
+
+func TestSessionTrackerUsesExactOpenAITokenCounts(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o-mini","system":"Static rules.","messages":[{"role":"user","content":"hi"}]}`)
+	turn2 := []byte(`{"model":"gpt-4o-mini","system":"Static rules.","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"hello"}]}`)
+
+	a1 := tr.AnalyzeRequest("exact-s1", turn1, false)
+	if a1.TokenCountMethod != "o200k_base" {
+		t.Fatalf("expected o200k token counting, got %q", a1.TokenCountMethod)
+	}
+
+	a2 := tr.AnalyzeRequest("exact-s1", turn2, false)
+	if a2.TokenCountMethod != "o200k_base" || a2.CachedTokensEst != a1.CurrTokensEst || a2.HitRatePct != 100.0 {
+		t.Fatalf("expected exact full-prefix reuse, got turn1=%+v turn2=%+v", a1, a2)
+	}
+}
+
+func TestDiagnoseCauseReportsBPEBoundaryMerge(t *testing.T) {
+	got := diagnoseCause("abc", "abca", "", "", "", nil, nil, true)
+	if !strings.Contains(got, "BPE boundary") {
+		t.Fatalf("expected BPE boundary cause, got %q", got)
+	}
+}
+
+func TestExactTokenPiecesReconstructInputForOffsets(t *testing.T) {
+	input := "SYSTEM:\nhello world 🚀\nCurrent time: 2026-12-03T15:44:22Z\nTOOLS:[{\"name\":\"x\"}]\n"
+	tok := tokenizePrefix(input, "gpt-4o")
+	if !tok.exact {
+		t.Fatalf("expected exact tokenizer")
+	}
+	if strings.Join(tok.pieces, "") != input {
+		t.Fatalf("token pieces do not reconstruct input")
+	}
+	if byteOffsetAfterTokens(tok.pieces, len(tok.pieces)) != len(input) {
+		t.Fatalf("token byte offsets do not cover input")
+	}
+}
+
+func TestEncodingForModelHandlesDottedGPT5Versions(t *testing.T) {
+	encoding, ok := encodingForModel("openai/gpt-5.1-codex")
+	if !ok || encoding != "o200k_base" {
+		t.Fatalf("expected gpt-5.1 to use o200k, got %q ok=%v", encoding, ok)
+	}
+}
+
+func TestOpenAITimestampBreakUsesTokenLevelLCP(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o","system":"Current time: 2026-12-03T15:44:22Z","messages":[{"role":"user","content":"hi"}]}`)
+	turn2 := []byte(`{"model":"gpt-4o","system":"Current time: 2026-12-03T15:44:23Z","messages":[{"role":"user","content":"hi"}]}`)
+
+	tr.AnalyzeRequest("exact-break", turn1, false)
+	analysis := tr.AnalyzeRequest("exact-break", turn2, false)
+
+	var root1, root2 map[string]interface{}
+	if err := json.Unmarshal(turn1, &root1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(turn2, &root2); err != nil {
+		t.Fatal(err)
+	}
+	prefix1, _, _, _ := buildCanonicalPrefix(root1)
+	prefix2, _, _, _ := buildCanonicalPrefix(root2)
+	tok1 := tokenizePrefix(prefix1, "gpt-4o")
+	tok2 := tokenizePrefix(prefix2, "gpt-4o")
+	expected := commonTokenPrefixCount(tok1.pieces, tok2.pieces)
+	if analysis.CachedTokensEst != expected {
+		t.Fatalf("expected token-level cached count %d, got %+v", expected, analysis)
+	}
+	if analysis.BreakLine == 0 || !strings.Contains(analysis.Cause, "timestamp") {
+		t.Fatalf("expected timestamp break diagnosis, got %+v", analysis)
+	}
+}
+
+func TestResponsesStringParagraphAppendDoesNotCreateFramingTokenBreak(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o","input":"first paragraph"}`)
+	turn2 := []byte(`{"model":"gpt-4o","input":"first paragraph\n\nsecond paragraph"}`)
+
+	first := tr.AnalyzeRequest("responses-append", turn1, false)
+	second := tr.AnalyzeRequest("responses-append", turn2, false)
+	if second.HitRatePct != 100.0 || second.CachedTokensEst != first.CurrTokensEst || second.BreakLine != 0 {
+		t.Fatalf("expected clean exact append, got first=%+v second=%+v", first, second)
+	}
+}
+
+func TestTokenizerEncodingChangeIsFullCacheBreak(t *testing.T) {
+	tr := NewSessionTracker()
+	turn1 := []byte(`{"model":"gpt-4o","system":"same rules","messages":[{"role":"user","content":"hi"}]}`)
+	turn2 := []byte(`{"model":"gpt-4","system":"same rules","messages":[{"role":"user","content":"hi"}]}`)
+
+	first := tr.AnalyzeRequest("encoding-change", turn1, false)
+	second := tr.AnalyzeRequest("encoding-change", turn2, false)
+	if first.TokenCountMethod != "o200k_base" || second.TokenCountMethod != "cl100k_base" {
+		t.Fatalf("unexpected methods: %+v %+v", first, second)
+	}
+	if second.HitRatePct != 0 || second.CachedTokensEst != 0 || second.MissedTokensEst != first.CurrTokensEst || !strings.Contains(second.Cause, "encoding changed") {
+		t.Fatalf("expected full cache break on encoding change, got %+v", second)
+	}
+}
+
+func TestCanonicalPrefixHashesInlineImagePayloads(t *testing.T) {
+	payload := strings.Repeat("A", 100000)
+	body := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + payload + `"}},{"type":"text","text":"what is this?"}]}]}`)
+	var root map[string]interface{}
+	if err := json.Unmarshal(body, &root); err != nil {
+		t.Fatal(err)
+	}
+	prefix, _, _, _ := buildCanonicalPrefix(root)
+	if strings.Contains(prefix, payload) {
+		t.Fatalf("expected inline image payload to be hashed")
+	}
+	if !strings.Contains(prefix, "data:image/png;base64,sha256:") {
+		t.Fatalf("expected canonical data URL hash, got %q", prefix)
+	}
+	if len(prefix) > 2000 {
+		t.Fatalf("expected compact canonical prefix, got %d bytes", len(prefix))
+	}
+}
+
+func TestExactTokenizationLargeHomogeneousInputStaysFast(t *testing.T) {
+	input := strings.Repeat("A", 100000)
+	start := time.Now()
+	tok := tokenizePrefix(input, "gpt-4o")
+	elapsed := time.Since(start)
+	if !tok.exact || tok.count == 0 {
+		t.Fatalf("expected exact tokenization, got %+v", tok)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("tokenizing large homogeneous input took %s", elapsed)
 	}
 }

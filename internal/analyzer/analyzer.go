@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tiktoken-go/tokenizer"
 )
 
 // TurnAnalysis describes KV prefix comparison between the previous turn and the current turn.
@@ -31,6 +33,7 @@ type TurnAnalysis struct {
 	ToolsCanonicalized bool      `json:"tools_canonicalized"`
 	ToolCount          int       `json:"tool_count"`
 	WastedUSDPer10k    float64   `json:"wasted_usd_per_10k_turns"`
+	TokenCountMethod   string    `json:"token_count_method"`
 }
 
 // UsageSnapshot captures provider-reported token usage from JSON or SSE payloads.
@@ -65,6 +68,96 @@ func EstimateTokens(text string) int {
 		return 0
 	}
 	return int(math.Max(1, math.Round(float64(len(trimmed))/3.7)))
+}
+
+type tokenizedPrefix struct {
+	count  int
+	pieces []string
+	method string
+	exact  bool
+}
+
+type cachedCodec struct {
+	codec tokenizer.Codec
+	mu    sync.Mutex
+}
+
+var codecCache sync.Map
+
+func modelIsOrPrefixed(model, prefix string) bool {
+	return model == prefix || strings.HasPrefix(model, prefix+"-")
+}
+
+func encodingForModel(model string) (tokenizer.Encoding, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if slash := strings.LastIndex(normalized, "/"); slash >= 0 {
+		normalized = normalized[slash+1:]
+	}
+
+	switch {
+	case modelIsOrPrefixed(normalized, "gpt-5"), strings.HasPrefix(normalized, "gpt-5."), modelIsOrPrefixed(normalized, "gpt-4o"), modelIsOrPrefixed(normalized, "gpt-4.1"), modelIsOrPrefixed(normalized, "chatgpt-4o"), modelIsOrPrefixed(normalized, "o1"), modelIsOrPrefixed(normalized, "o3"), modelIsOrPrefixed(normalized, "o4"):
+		return tokenizer.O200kBase, true
+	case modelIsOrPrefixed(normalized, "gpt-4"), modelIsOrPrefixed(normalized, "gpt-3.5"), modelIsOrPrefixed(normalized, "gpt-35"), normalized == "text-embedding-ada-002":
+		return tokenizer.Cl100kBase, true
+	default:
+		return "", false
+	}
+}
+
+func getCachedCodec(model string) (tokenizer.Codec, *sync.Mutex, bool) {
+	encoding, ok := encodingForModel(model)
+	if !ok {
+		return nil, nil, false
+	}
+	key := string(encoding)
+	if entry, ok := codecCache.Load(key); ok {
+		cached := entry.(*cachedCodec)
+		return cached.codec, &cached.mu, true
+	}
+	codec, err := tokenizer.Get(encoding)
+	if err != nil {
+		return nil, nil, false
+	}
+	entry, _ := codecCache.LoadOrStore(key, &cachedCodec{codec: codec})
+	cached := entry.(*cachedCodec)
+	return cached.codec, &cached.mu, true
+}
+
+func tokenizePrefix(text, model string) tokenizedPrefix {
+	codec, mu, ok := getCachedCodec(model)
+	if !ok {
+		return tokenizedPrefix{count: EstimateTokens(text), method: "estimate"}
+	}
+	mu.Lock()
+	_, pieces, err := codec.Encode(text)
+	mu.Unlock()
+	if err != nil {
+		return tokenizedPrefix{count: EstimateTokens(text), method: "estimate"}
+	}
+	return tokenizedPrefix{count: len(pieces), pieces: pieces, method: codec.GetName(), exact: true}
+}
+
+func commonTokenPrefixCount(prev, curr []string) int {
+	limit := len(prev)
+	if len(curr) < limit {
+		limit = len(curr)
+	}
+	count := 0
+	for count < limit && prev[count] == curr[count] {
+		count++
+	}
+	return count
+}
+
+func byteOffsetAfterTokens(tokens []string, count int) int {
+	if count > len(tokens) {
+		count = len(tokens)
+	}
+	offset := 0
+	for i := 0; i < count; i++ {
+		offset += len(tokens[i])
+	}
+	return offset
 }
 
 func extractToolName(raw interface{}) string {
@@ -287,7 +380,57 @@ func CanonicalizeTools(rawBody []byte) ([]byte, bool, int) {
 	return out, true, len(rawTools)
 }
 
+func hashCanonicalPayload(payload string) string {
+	sum := sha256.Sum256([]byte(payload))
+	return hex.EncodeToString(sum[:])
+}
+
+func canonicalDataURL(raw string) string {
+	if len(raw) < 256 || !strings.HasPrefix(raw, "data:") {
+		return raw
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma < 0 {
+		return raw
+	}
+	metadata := raw[:comma]
+	if !strings.Contains(strings.ToLower(metadata), ";base64") {
+		return raw
+	}
+	return metadata + ",sha256:" + hashCanonicalPayload(raw[comma+1:])
+}
+
+// canonicalizeInlineBinaryData replaces large inline media payloads with stable
+// hashes before token analysis. Multimodal binary content is not provider-text
+// BPE, and flat image data can otherwise make the tokenizer quadratic.
+func canonicalizeInlineBinaryData(value interface{}) {
+	switch node := value.(type) {
+	case map[string]interface{}:
+		if rawURL, ok := node["url"].(string); ok {
+			node["url"] = canonicalDataURL(rawURL)
+		}
+		if rawImageURL, ok := node["image_url"].(string); ok {
+			node["image_url"] = canonicalDataURL(rawImageURL)
+		}
+		if source, ok := node["source"].(map[string]interface{}); ok {
+			if sourceType, _ := source["type"].(string); sourceType == "base64" {
+				if data, ok := source["data"].(string); ok && len(data) >= 256 {
+					source["data"] = "sha256:" + hashCanonicalPayload(data)
+				}
+			}
+		}
+		for _, child := range node {
+			canonicalizeInlineBinaryData(child)
+		}
+	case []interface{}:
+		for _, child := range node {
+			canonicalizeInlineBinaryData(child)
+		}
+	}
+}
+
 func buildCanonicalPrefix(root map[string]interface{}) (prefix string, model string, provider string, toolCount int) {
+	canonicalizeInlineBinaryData(root)
 	if m, ok := root["model"].(string); ok {
 		model = m
 	}
@@ -300,49 +443,62 @@ func buildCanonicalPrefix(root map[string]interface{}) (prefix string, model str
 	}
 
 	var b strings.Builder
+	writeRecordSeparator := func() {
+		if b.Len() > 0 {
+			b.WriteString("\x00\n")
+		}
+	}
+	writeSection := func(label string, value interface{}) {
+		raw, _ := json.Marshal(value)
+		writeRecordSeparator()
+		b.WriteString(label)
+		b.WriteString(":\n")
+		b.Write(raw)
+	}
 
-	// System / Instructions always sit at token 0
+	// System / Instructions always sit at token 0. Separators are written before
+	// records rather than after them, with NUL as a BPE barrier before the newline,
+	// so appending a later record never retokenizes synthetic framing from the
+	// previous turn. JSON-marshaled content escapes NUL, so raw NUL cannot appear
+	// inside a record itself.
 	if sys, ok := root["system"]; ok {
-		sb, _ := json.Marshal(sys)
-		b.WriteString("SYSTEM:\n")
-		b.Write(sb)
-		b.WriteByte('\n')
+		writeSection("SYSTEM", sys)
 	}
 	if inst, ok := root["instructions"]; ok {
-		ib, _ := json.Marshal(inst)
-		b.WriteString("INSTRUCTIONS:\n")
-		b.Write(ib)
-		b.WriteByte('\n')
+		writeSection("INSTRUCTIONS", inst)
 	}
 
 	// Tools come next in provider prompt compilation
 	if tools, ok := root["tools"].([]interface{}); ok {
 		toolCount = len(tools)
-		tb, _ := json.Marshal(tools)
-		b.WriteString("TOOLS:\n")
-		b.Write(tb)
-		b.WriteByte('\n')
+		writeSection("TOOLS", tools)
 	}
 
 	// Messages or Responses input array
 	if msgs, ok := root["messages"].([]interface{}); ok {
+		writeRecordSeparator()
 		b.WriteString("MESSAGES:\n")
-		for _, m := range msgs {
+		for i, m := range msgs {
+			if i > 0 {
+				b.WriteString("\x00\n")
+			}
 			mb, _ := json.Marshal(m)
 			b.Write(mb)
-			b.WriteByte('\n')
 		}
 	} else if inp, ok := root["input"].([]interface{}); ok {
+		writeRecordSeparator()
 		b.WriteString("INPUT:\n")
-		for _, item := range inp {
+		for i, item := range inp {
+			if i > 0 {
+				b.WriteString("\x00\n")
+			}
 			ib, _ := json.Marshal(item)
 			b.Write(ib)
-			b.WriteByte('\n')
 		}
 	} else if inpStr, ok := root["input"].(string); ok {
+		writeRecordSeparator()
 		b.WriteString("INPUT:\n")
 		b.WriteString(inpStr)
-		b.WriteByte('\n')
 	}
 
 	return b.String(), model, provider, toolCount
@@ -372,9 +528,13 @@ func deriveSessionKey(explicit string, model string, root map[string]interface{}
 }
 
 type sessionState struct {
-	turns      int
-	lastPrefix string
-	lastTools  []string
+	turns          int
+	lastPrefix     string
+	lastTools      []string
+	lastTokenCount int
+	lastPieces     []string
+	lastMethod     string
+	lastExact      bool
 }
 
 // SessionTracker maintains per-session previous-turn prefixes and aggregate cache telemetry.
@@ -430,9 +590,12 @@ func sameStringSetDifferentOrder(a, b []string) bool {
 	return true
 }
 
-func diagnoseCause(prev, curr, prefixTail, divPrev, divCurr string, prevTools, currTools []string) string {
+func diagnoseCause(prev, curr, prefixTail, divPrev, divCurr string, prevTools, currTools []string, tokenBoundaryBreak bool) string {
 	if prev == "" {
 		return "Cold cache write (first turn in session)"
+	}
+	if tokenBoundaryBreak {
+		return "BPE boundary merge invalidated trailing prefix token(s)"
 	}
 	if len(curr) >= len(prev) && strings.HasPrefix(curr, prev) {
 		return "Clean append (100% KV prefix reuse)"
@@ -489,7 +652,8 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	prefix, model, provider, toolCount := buildCanonicalPrefix(root)
 	currTools := toolNameList(root)
 	sessID := deriveSessionKey(explicitSession, model, root)
-	currTok := EstimateTokens(prefix)
+	currTokens := tokenizePrefix(prefix, model)
+	currTok := currTokens.count
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -507,11 +671,18 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	st.turns++
 
 	prev := st.lastPrefix
-	prevTok := EstimateTokens(prev)
+	prevTok := st.lastTokenCount
+	if prevTok == 0 && prev != "" {
+		prevTok = EstimateTokens(prev)
+	}
 
 	if st.turns == 1 {
 		st.lastPrefix = prefix
 		st.lastTools = currTools
+		st.lastTokenCount = currTokens.count
+		st.lastPieces = currTokens.pieces
+		st.lastMethod = currTokens.method
+		st.lastExact = currTokens.exact
 		analysis := TurnAnalysis{
 			AnalyzedAt:         time.Now(),
 			SessionID:          sessID,
@@ -523,22 +694,31 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 			Cause:              "Cold cache write (Turn 1 baseline)",
 			ToolsCanonicalized: toolsSorted,
 			ToolCount:          toolCount,
+			TokenCountMethod:   currTokens.method,
 		}
 		t.appendRecentLocked(analysis)
 		return analysis
 	}
 
-	minLen := len(prev)
-	if len(prefix) < minLen {
-		minLen = len(prefix)
-	}
 	lcp := 0
-	for lcp < minLen && prev[lcp] == prefix[lcp] {
-		lcp++
+	cachedTok := 0
+	tokenSpaceComparable := st.lastExact == currTokens.exact && (!st.lastExact || st.lastMethod == currTokens.method)
+	if st.lastExact && currTokens.exact && st.lastMethod == currTokens.method {
+		tokenLCP := commonTokenPrefixCount(st.lastPieces, currTokens.pieces)
+		cachedTok = tokenLCP
+		lcp = byteOffsetAfterTokens(st.lastPieces, tokenLCP)
+	} else if tokenSpaceComparable {
+		minLen := len(prev)
+		if len(prefix) < minLen {
+			minLen = len(prefix)
+		}
+		for lcp < minLen && prev[lcp] == prefix[lcp] {
+			lcp++
+		}
+		cachedTok = EstimateTokens(prev[:lcp])
 	}
 
 	cachedPrefix := prev[:lcp]
-	cachedTok := EstimateTokens(cachedPrefix)
 	missedTok := prevTok - cachedTok
 	if missedTok < 0 {
 		missedTok = 0
@@ -550,7 +730,7 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 	}
 
 	breakLine := 0
-	if lcp < len(prev) {
+	if cachedTok < prevTok {
 		breakLine = strings.Count(cachedPrefix, "\n") + 1
 	}
 
@@ -567,7 +747,12 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 		currEnd = len(prefix)
 	}
 
-	cause := diagnoseCause(prev, prefix, prev[tailStart:lcp], prev[lcp:prevEnd], prefix[lcp:currEnd], st.lastTools, currTools)
+	tokenBoundaryBreak := st.lastExact && currTokens.exact && st.lastMethod == currTokens.method &&
+		len(prefix) >= len(prev) && strings.HasPrefix(prefix, prev) && cachedTok < prevTok
+	cause := diagnoseCause(prev, prefix, prev[tailStart:lcp], prev[lcp:prevEnd], prefix[lcp:currEnd], st.lastTools, currTools, tokenBoundaryBreak)
+	if !tokenSpaceComparable {
+		cause = "Tokenizer encoding changed between turns (cache prefix not comparable)"
+	}
 
 	// Assume ~$2.70 / 1M missed tokens penalty across 10k turns (Sonnet 4.6: $3.00 vs $0.30 cache read)
 	wastedUSD := math.Round((float64(missedTok)*10000.0/1_000_000.0)*2.70*100) / 100
@@ -581,6 +766,10 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 
 	st.lastPrefix = prefix
 	st.lastTools = currTools
+	st.lastTokenCount = currTokens.count
+	st.lastPieces = currTokens.pieces
+	st.lastMethod = currTokens.method
+	st.lastExact = currTokens.exact
 
 	analysis := TurnAnalysis{
 		AnalyzedAt:         time.Now(),
@@ -598,6 +787,7 @@ func (t *SessionTracker) AnalyzeRequest(explicitSession string, body []byte, too
 		ToolsCanonicalized: toolsSorted,
 		ToolCount:          toolCount,
 		WastedUSDPer10k:    wastedUSD,
+		TokenCountMethod:   currTokens.method,
 	}
 	t.appendRecentLocked(analysis)
 	return analysis
@@ -707,6 +897,10 @@ func FormatTerminalSummary(a TurnAnalysis) string {
 	if a.ToolsCanonicalized {
 		fixTag = " [tools-sorted]"
 	}
-	return fmt.Sprintf("[cache-guard] sess=%s turn=%d %s%s cached=~%dtok missed=~%dtok | %s",
-		a.SessionID, a.Turn, status, fixTag, a.CachedTokensEst, a.MissedTokensEst, a.Cause)
+	approxPrefix := "~"
+	if a.TokenCountMethod != "" && a.TokenCountMethod != "estimate" {
+		approxPrefix = ""
+	}
+	return fmt.Sprintf("[cache-guard] sess=%s turn=%d %s%s cached=%s%dtok missed=%s%dtok | %s",
+		a.SessionID, a.Turn, status, fixTag, approxPrefix, a.CachedTokensEst, approxPrefix, a.MissedTokensEst, a.Cause)
 }

@@ -149,12 +149,16 @@ func RenderDashboard(stats AggregateStats, recent []TurnAnalysis, opts Dashboard
 			if !a.AnalyzedAt.IsZero() {
 				at = a.AnalyzedAt.Local().Format("15:04:05")
 			}
+			countPrefix := "~"
+			if a.TokenCountMethod != "" && a.TokenCountMethod != "estimate" {
+				countPrefix = ""
+			}
 			row := " " + dashboardPad(at, 8) +
 				" " + dashboardPad(a.SessionID, 12) +
 				" " + dashboardPad(fmt.Sprintf("%d", a.Turn), 4) +
 				" " + dashboardPad(dashboardStatus(a), 16) +
-				" " + dashboardPad(fmt.Sprintf("%d", a.CachedTokensEst), 8) +
-				" " + dashboardPad(fmt.Sprintf("%d", a.MissedTokensEst), 8) +
+				" " + dashboardPad(fmt.Sprintf("%s%d", countPrefix, a.CachedTokensEst), 8) +
+				" " + dashboardPad(fmt.Sprintf("%s%d", countPrefix, a.MissedTokensEst), 8) +
 				" " + dashboardPad(a.Cause, causeWidth)
 			if a.BreakLine > 0 {
 				writeColoredLine(row, dashboardRed)
